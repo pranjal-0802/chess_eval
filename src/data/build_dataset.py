@@ -31,25 +31,28 @@ def build_split(
     games_kept = 0
 
     for pgn_path, month in zip(pgn_paths, month_labels, strict=True):
-        remaining = target_games - games_kept if target_games > 0 else None
-        for game in stream_filtered_games(pgn_path, require_eval=True, max_games=remaining):
-            game_rows = extract_game_rows(
-                game,
-                month=month,
-                samples_per_game=samples_per_game,
-                min_plies=min_plies,
-                eval_clip_cp=eval_clip_cp,
-                mate_eval_cp=mate_eval_cp,
-                rng=rng,
-            )
-            if not game_rows:
-                continue
-            rows.extend(game_rows)
-            games_kept += 1
-            if games_kept % 10_000 == 0:
-                print(f"[{output_path.stem}] kept {games_kept:,} games ({len(rows):,} rows)")
-            if target_games > 0 and games_kept >= target_games:
-                break
+        gen = stream_filtered_games(pgn_path, require_eval=True, max_games=None)
+        try:
+            for game in gen:
+                game_rows = extract_game_rows(
+                    game,
+                    month=month,
+                    samples_per_game=samples_per_game,
+                    min_plies=min_plies,
+                    eval_clip_cp=eval_clip_cp,
+                    mate_eval_cp=mate_eval_cp,
+                    rng=rng,
+                )
+                if not game_rows:
+                    continue
+                rows.extend(game_rows)
+                games_kept += 1
+                if games_kept % 5_000 == 0:
+                    print(f"[{output_path.stem}] kept {games_kept:,} games ({len(rows):,} rows)")
+                if target_games > 0 and games_kept >= target_games:
+                    break
+        finally:
+            gen.close()
 
     df = pd.DataFrame(rows)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -58,13 +61,15 @@ def build_split(
     return output_path
 
 
-def _resolve_pgn_path(raw_dir: Path, month: str) -> Path:
+def _resolve_pgn_source(raw_dir: Path, month: str, *, stream_remote: bool = False) -> str | Path:
     zst = raw_dir / f"lichess_db_standard_rated_{month}.pgn.zst"
     if zst.exists():
         return zst
     pgn = raw_dir / f"lichess_db_standard_rated_{month}.pgn"
     if pgn.exists():
         return pgn
+    if stream_remote:
+        return f"https://database.lichess.org/standard/lichess_db_standard_rated_{month}.pgn.zst"
     raise FileNotFoundError(f"No PGN or PGN.ZST found for month {month} in {raw_dir}")
 
 
@@ -73,6 +78,14 @@ def main() -> None:
     parser.add_argument("--config", type=Path, default=Path("configs/config.yaml"))
     parser.add_argument("--raw-dir", type=Path, default=Path("data/raw"))
     parser.add_argument("--out-dir", type=Path, default=Path("data/processed"))
+    parser.add_argument(
+        "--stream-remote",
+        action="store_true",
+        help="Stream .pgn.zst directly from database.lichess.org if not in --raw-dir.",
+    )
+    parser.add_argument("--train-games", type=int, default=None, help="Override target_train_games")
+    parser.add_argument("--val-games", type=int, default=None, help="Override target_val_games")
+    parser.add_argument("--test-games", type=int, default=None, help="Override target_test_games")
     args = parser.parse_args()
 
     cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
@@ -81,10 +94,10 @@ def main() -> None:
 
     train_months = data_cfg["train_months"]
     build_split(
-        [_resolve_pgn_path(args.raw_dir, m) for m in train_months],
+        [_resolve_pgn_source(args.raw_dir, m, stream_remote=args.stream_remote) for m in train_months],
         month_labels=train_months,
         output_path=args.out_dir / "train.parquet",
-        target_games=data_cfg["target_train_games"],
+        target_games=args.train_games or data_cfg["target_train_games"],
         samples_per_game=data_cfg["samples_per_game"],
         min_plies=data_cfg["min_plies"],
         eval_clip_cp=feat_cfg["eval_clip_cp"],
@@ -94,10 +107,10 @@ def main() -> None:
 
     val_month = data_cfg["val_month"]
     build_split(
-        [_resolve_pgn_path(args.raw_dir, val_month)],
+        [_resolve_pgn_source(args.raw_dir, val_month, stream_remote=args.stream_remote)],
         month_labels=[val_month],
         output_path=args.out_dir / "val.parquet",
-        target_games=data_cfg["target_val_games"],
+        target_games=args.val_games or data_cfg["target_val_games"],
         samples_per_game=data_cfg["samples_per_game"],
         min_plies=data_cfg["min_plies"],
         eval_clip_cp=feat_cfg["eval_clip_cp"],
@@ -107,10 +120,10 @@ def main() -> None:
 
     test_month = data_cfg["test_month"]
     build_split(
-        [_resolve_pgn_path(args.raw_dir, test_month)],
+        [_resolve_pgn_source(args.raw_dir, test_month, stream_remote=args.stream_remote)],
         month_labels=[test_month],
         output_path=args.out_dir / "test.parquet",
-        target_games=data_cfg["target_test_games"],
+        target_games=args.test_games or data_cfg["target_test_games"],
         samples_per_game=data_cfg["samples_per_game"],
         min_plies=data_cfg["min_plies"],
         eval_clip_cp=feat_cfg["eval_clip_cp"],

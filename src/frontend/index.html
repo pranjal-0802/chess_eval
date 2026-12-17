@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clock-Aware Eval Bar (v1)</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #171a21;
+      --border: #272c36;
+      --text: #e6e9ef;
+      --muted: #9aa3b2;
+      --accent: #4f8cff;
+      --light-sq: #e8dcc4;
+      --dark-sq: #8d6e53;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    h1 { font-size: 1.25rem; margin: 0; }
+    .notice { font-size: 0.8rem; color: var(--muted); }
+    .controls {
+      display: flex;
+      gap: 8px;
+      flex: 1;
+      max-width: 560px;
+    }
+    input[type="text"] {
+      flex: 1;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 9px 12px;
+      border-radius: 8px;
+      font-size: 0.92rem;
+    }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 9px 14px;
+      border-radius: 8px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .main-grid {
+      display: grid;
+      grid-template-columns: auto auto 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .main-grid { grid-template-columns: 1fr; }
+    }
+    .bars-wrap {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      height: 440px;
+    }
+    .bar-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      height: 100%;
+    }
+    .bar-label { font-size: 0.75rem; color: var(--muted); text-align: center; }
+    .bar-track {
+      width: 34px;
+      flex: 1;
+      background: #23262e;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      position: relative;
+    }
+    .bar-white {
+      width: 100%;
+      background: #f4f5f7;
+      transition: height 180ms ease;
+    }
+    .bar-mid {
+      position: absolute;
+      top: 50%;
+      left: 0;
+      right: 0;
+      height: 1px;
+      background: rgba(128, 128, 128, 0.5);
+    }
+    .bar-val { font-size: 0.8rem; font-variant-numeric: tabular-nums; font-weight: 600; }
+    .board-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .player-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 4px;
+      font-size: 0.92rem;
+    }
+    .clock-pill {
+      background: #101319;
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-family: ui-monospace, monospace;
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+    .clock-pill.low { border-color: #ef4444; color: #fca5a5; }
+    .board {
+      display: grid;
+      grid-template-columns: repeat(8, 52px);
+      grid-template-rows: repeat(8, 52px);
+      border: 2px solid var(--border);
+      user-select: none;
+    }
+    .sq {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 36px;
+      line-height: 1;
+    }
+    .sq.light { background: var(--light-sq); }
+    .sq.dark { background: var(--dark-sq); }
+    .piece-w { color: #ffffff; text-shadow: 0 1px 2px rgba(0,0,0,0.85); }
+    .piece-b { color: #16181d; text-shadow: 0 1px 1px rgba(255,255,255,0.25); }
+    .nav-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      justify-content: center;
+    }
+    .side-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .wdl-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-top: 8px;
+      text-align: center;
+    }
+    .wdl-box {
+      background: #101319;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+    }
+    .wdl-box small { display: block; color: var(--muted); font-size: 0.72rem; }
+    .wdl-box strong { font-size: 1.05rem; }
+    .moves-list {
+      max-height: 150px;
+      overflow-y: auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      font-size: 0.85rem;
+    }
+    .move-chip {
+      padding: 3px 7px;
+      border-radius: 5px;
+      cursor: pointer;
+      color: var(--muted);
+    }
+    .move-chip.active { background: var(--accent); color: #fff; font-weight: 600; }
+    .status { font-size: 0.85rem; color: var(--muted); margin-bottom: 10px; }
+    .status.error { color: #f87171; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Clock-Aware Eval Bar</h1>
+        <div class="notice">Lichess rated blitz post-game review only — compares engine eval vs. clock-aware expected score.</div>
+      </div>
+      <div class="controls">
+        <input id="gameInput" type="text" placeholder="Paste Lichess game URL or 8-char ID (e.g. https://lichess.org/...)" />
+        <button id="loadBtn">Load Game</button>
+      </div>
+    </header>
+
+    <div id="statusMsg" class="status">Enter a Lichess blitz game URL or ID to inspect both bars.</div>
+
+    <div class="main-grid">
+      <div class="bars-wrap">
+        <div class="bar-col">
+          <div class="bar-label">Engine<br/>(B0)</div>
+          <div class="bar-track">
+            <div id="b0Fill" class="bar-white" style="height: 50%"></div>
+            <div class="bar-mid"></div>
+          </div>
+          <div id="b0Val" class="bar-val">0.0</div>
+        </div>
+        <div class="bar-col">
+          <div class="bar-label">Clock-Aware<br/>(M2)</div>
+          <div class="bar-track">
+            <div id="m2Fill" class="bar-white" style="height: 50%"></div>
+            <div class="bar-mid"></div>
+          </div>
+          <div id="m2Val" class="bar-val">50%</div>
+        </div>
+      </div>
+
+      <div class="board-card">
+        <div class="player-row">
+          <span id="blackInfo">Black (—)</span>
+          <span id="blackClock" class="clock-pill">—:—</span>
+        </div>
+        <div id="board" class="board"></div>
+        <div class="player-row">
+          <span id="whiteInfo">White (—)</span>
+          <span id="whiteClock" class="clock-pill">—:—</span>
+        </div>
+        <div class="nav-row">
+          <button class="secondary" id="firstBtn">|&lt;</button>
+          <button class="secondary" id="prevBtn">&lt;</button>
+          <button class="secondary" id="nextBtn">&gt;</button>
+          <button class="secondary" id="lastBtn">&gt;|</button>
+        </div>
+      </div>
+
+      <div class="side-panel">
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong>Clock-Aware Win / Draw / Loss</strong>
+            <span id="plyLabel" style="font-size:0.82rem; color:var(--muted);">Ply 0</span>
+          </div>
+          <div class="wdl-grid">
+            <div class="wdl-box"><small>White Win</small><strong id="pWhite">—</strong></div>
+            <div class="wdl-box"><small>Draw</small><strong id="pDraw">—</strong></div>
+            <div class="wdl-box"><small>Black Win</small><strong id="pBlack">—</strong></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <strong style="font-size:0.9rem;">Expected Score Across Game</strong>
+          <canvas id="scoreChart" height="150"></canvas>
+        </div>
+
+        <div class="card">
+          <strong style="font-size:0.9rem; display:block; margin-bottom:6px;">Moves (use &larr; / &rarr; keys)</strong>
+          <div id="movesList" class="moves-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const PIECES = {
+      P: "♙", N: "♘", B: "♗", R: "♖", Q: "♕", K: "♔",
+      p: "♟", n: "♞", b: "♝", r: "♜", q: "♛", k: "♚"
+    };
+
+    let currentData = null;
+    let currentIdx = 0;
+    let chart = null;
+
+    function fmtClock(sec) {
+      if (sec == null) return "—:—";
+      const s = Math.max(0, Math.round(sec));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${m}:${r.toString().padStart(2, "0")}`;
+    }
+
+    function renderBoard(fen) {
+      const boardEl = document.getElementById("board");
+      boardEl.innerHTML = "";
+      const rows = fen.split(" ")[0].split("/");
+      for (let r = 0; r < 8; r++) {
+        let col = 0;
+        for (const ch of rows[r]) {
+          if (ch >= "1" && ch <= "8") {
+            const empty = parseInt(ch, 10);
+            for (let k = 0; k < empty; k++) {
+              appendSquare(boardEl, r, col++, null);
+            }
+          } else {
+            appendSquare(boardEl, r, col++, ch);
+          }
+        }
+      }
+    }
+
+    function appendSquare(parent, r, c, piece) {
+      const sq = document.createElement("div");
+      sq.className = "sq " + ((r + c) % 2 === 0 ? "light" : "dark");
+      if (piece) {
+        const span = document.createElement("span");
+        span.textContent = PIECES[piece] || "";
+        span.className = piece === piece.toUpperCase() ? "piece-w" : "piece-b";
+        sq.appendChild(span);
+      }
+      parent.appendChild(sq);
+    }
+
+    function renderPly(idx) {
+      if (!currentData || !currentData.moves.length) return;
+      currentIdx = Math.max(0, Math.min(idx, currentData.moves.length - 1));
+      const m = currentData.moves[currentIdx];
+
+      renderBoard(m.fen);
+      document.getElementById("plyLabel").textContent = `Move ${m.move_number} (${m.san})`;
+
+      const b0Pct = (m.b0_score * 100).toFixed(1);
+      const m2Pct = (m.m2_score * 100).toFixed(1);
+      document.getElementById("b0Fill").style.height = `${b0Pct}%`;
+      document.getElementById("m2Fill").style.height = `${m2Pct}%`;
+
+      const evalStr = m.is_mate ? "M" : (m.eval_cp >= 0 ? "+" : "") + (m.eval_cp / 100).toFixed(1);
+      document.getElementById("b0Val").textContent = `${evalStr} (${Math.round(m.b0_score * 100)}%)`;
+      document.getElementById("m2Val").textContent = `${Math.round(m.m2_score * 100)}%`;
+
+      document.getElementById("pWhite").textContent = `${(m.m2_probs.white * 100).toFixed(1)}%`;
+      document.getElementById("pDraw").textContent = `${(m.m2_probs.draw * 100).toFixed(1)}%`;
+      document.getElementById("pBlack").textContent = `${(m.m2_probs.black * 100).toFixed(1)}%`;
+
+      const wc = document.getElementById("whiteClock");
+      const bc = document.getElementById("blackClock");
+      wc.textContent = fmtClock(m.white_clk);
+      bc.textContent = fmtClock(m.black_clk);
+      wc.classList.toggle("low", m.white_clk < 30);
+      bc.classList.toggle("low", m.black_clk < 30);
+
+      document.querySelectorAll(".move-chip").forEach((el, i) => {
+        el.classList.toggle("active", i === currentIdx);
+      });
+    }
+
+    function renderChart(moves) {
+      const ctx = document.getElementById("scoreChart").getContext("2d");
+      if (chart) chart.destroy();
+      chart = new Chart(ctx, {
+        type: "line",
+        data: {
+          labels: moves.map(m => m.ply),
+          datasets: [
+            {
+              label: "Engine (B0)",
+              data: moves.map(m => m.b0_score * 100),
+              borderColor: "#9aa3b2",
+              borderWidth: 1.5,
+              pointRadius: 0,
+            },
+            {
+              label: "Clock-Aware (M2)",
+              data: moves.map(m => m.m2_score * 100),
+              borderColor: "#4f8cff",
+              borderWidth: 2,
+              pointRadius: 0,
+            }
+          ]
+        },
+        options: {
+          animation: false,
+          scales: {
+            y: { min: 0, max: 100, ticks: { color: "#9aa3b2" } },
+            x: { ticks: { color: "#9aa3b2" } }
+          },
+          plugins: { legend: { labels: { color: "#e6e9ef" } } },
+          onClick: (_, elements) => {
+            if (elements.length) renderPly(elements[0].index);
+          }
+        }
+      });
+    }
+
+    async function loadGame() {
+      const val = document.getElementById("gameInput").value.trim();
+      const status = document.getElementById("statusMsg");
+      if (!val) return;
+
+      status.className = "status";
+      status.textContent = "Fetching and analyzing game...";
+      try {
+        const res = await fetch(`/api/game/${encodeURIComponent(val)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Failed to load game");
+
+        currentData = data;
+        const g = data.game;
+        document.getElementById("whiteInfo").textContent = `${g.white} (${g.white_elo})`;
+        document.getElementById("blackInfo").textContent = `${g.black} (${g.black_elo})`;
+
+        const movesEl = document.getElementById("movesList");
+        movesEl.innerHTML = "";
+        data.moves.forEach((m, i) => {
+          const chip = document.createElement("span");
+          chip.className = "move-chip";
+          chip.textContent = m.ply % 2 === 1 ? `${m.move_number}. ${m.san}` : m.san;
+          chip.onclick = () => renderPly(i);
+          movesEl.appendChild(chip);
+        });
+
+        renderChart(data.moves);
+        renderPly(0);
+        const warn = g.is_blitz ? "" : " [Warning: non-blitz game, outside v1 training scope]";
+        status.textContent = `Loaded ${g.white} vs ${g.black} (${g.time_control}, ${g.result})${warn}`;
+      } catch (err) {
+        status.className = "status error";
+        status.textContent = err.message;
+      }
+    }
+
+    document.getElementById("loadBtn").onclick = loadGame;
+    document.getElementById("firstBtn").onclick = () => renderPly(0);
+    document.getElementById("prevBtn").onclick = () => renderPly(currentIdx - 1);
+    document.getElementById("nextBtn").onclick = () => renderPly(currentIdx + 1);
+    document.getElementById("lastBtn").onclick = () => currentData && renderPly(currentData.moves.length - 1);
+    document.addEventListener("keydown", (e) => {
+      if (e.target.tagName === "INPUT") return;
+      if (e.key === "ArrowLeft") renderPly(currentIdx - 1);
+      if (e.key === "ArrowRight") renderPly(currentIdx + 1);
+    });
+
+    renderBoard("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+  </script>
+</body>
+</html>

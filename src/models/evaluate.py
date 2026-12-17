@@ -27,7 +27,7 @@ def compute_metrics(y_true: np.ndarray, probs: np.ndarray) -> dict[str, float]:
     actual_score = y_true.astype(np.float64) / 2.0
     pred_score = expected_score(probs_clipped)
     brier = float(np.mean((pred_score - actual_score) ** 2))
-    return {"log_loss": ll, "brier_score": brier, "n_rows": int(len(y_true))}
+    return {"log_loss": ll, "brier_score": brier, "n_rows": len(y_true)}
 
 
 def slice_metrics(df: pd.DataFrame, probs: np.ndarray) -> pd.DataFrame:

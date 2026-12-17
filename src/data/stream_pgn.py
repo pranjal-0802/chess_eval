@@ -5,9 +5,11 @@ from __future__ import annotations
 import io
 import re
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import chess.pgn
+import httpx
 import zstandard as zstd
 
 _HEADER_RE = re.compile(r'^\[(\w+)\s+"(.*)"\]$')
@@ -15,15 +17,51 @@ _VALID_RESULTS = {"1-0", "0-1", "1/2-1/2"}
 _VALID_TERMINATIONS = {"Normal", "Time forfeit"}
 
 
-def open_pgn_text_stream(path: str | Path) -> io.TextIOBase:
-    """Open a .pgn or .pgn.zst file as a UTF-8 text stream without unpacking to disk."""
-    path = Path(path)
+class _HttpxRawReader(io.RawIOBase):
+    """Minimal RawIOBase adapter around an httpx byte iterator for zstandard streaming."""
+
+    def __init__(self, byte_iter: Iterator[bytes]) -> None:
+        self._iter = byte_iter
+        self._buf = b""
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
+        while not self._buf:
+            try:
+                self._buf = next(self._iter)
+            except StopIteration:
+                return 0
+        n = min(len(b), len(self._buf))
+        b[:n] = self._buf[:n]
+        self._buf = self._buf[n:]
+        return n
+
+
+@contextmanager
+def open_pgn_text_stream(source: str | Path) -> Iterator[io.TextIOBase]:
+    """Open a local .pgn/.pgn.zst file or HTTP(S) .pgn.zst URL as a UTF-8 text stream."""
+    source_str = str(source)
+    if source_str.startswith(("http://", "https://")):
+        with httpx.stream("GET", source_str, follow_redirects=True, timeout=60.0) as resp:
+            resp.raise_for_status()
+            raw_reader = _HttpxRawReader(resp.iter_bytes(chunk_size=131_072))
+            dctx = zstd.ZstdDecompressor()
+            with dctx.stream_reader(raw_reader) as zstream:
+                yield io.TextIOWrapper(zstream, encoding="utf-8", errors="replace")
+        return
+
+    path = Path(source)
     if path.suffix == ".zst":
-        fh = path.open("rb")
-        dctx = zstd.ZstdDecompressor()
-        stream = dctx.stream_reader(fh)
-        return io.TextIOWrapper(stream, encoding="utf-8", errors="replace")
-    return path.open("r", encoding="utf-8", errors="replace")
+        with path.open("rb") as fh:
+            dctx = zstd.ZstdDecompressor()
+            with dctx.stream_reader(fh) as zstream:
+                yield io.TextIOWrapper(zstream, encoding="utf-8", errors="replace")
+        return
+
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        yield fh
 
 
 def iter_raw_pgn_blocks(stream: io.TextIOBase) -> Iterator[tuple[dict[str, str], str]]:
