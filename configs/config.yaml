@@ -1,0 +1,24 @@
+data:
+  # Temporal split by Lichess monthly dump (YYYY-MM)
+  train_months: ["2024-09"]
+  val_month: "2024-10"
+  test_month: "2024-11"
+  target_train_games: 200000
+  target_val_games: 40000
+  target_test_games: 40000
+  samples_per_game: 6
+  min_plies: 10
+  bias_check_non_eval_games: 50000
+  seed: 42
+
+features:
+  eval_clip_cp: 1500
+  mate_eval_cp: 1500
+
+evaluation:
+  time_slices_sec: [10, 30, 60]
+  elo_bands: [1200, 1600, 2000]
+  bootstrap_resamples: 1000
+
+engine:
+  stockfish_nodes: 50000

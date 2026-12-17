@@ -1,0 +1,34 @@
+[project]
+name = "clock-aware-eval-bar"
+version = "0.1.0"
+description = "Clock-aware win/draw/loss probability bar for Lichess rated blitz games (review-only)."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "python-chess>=1.999",
+    "zstandard>=0.23.0",
+    "pandas>=2.2.0",
+    "pyarrow>=18.0.0",
+    "numpy>=1.26.0",
+    "scikit-learn>=1.5.0",
+    "lightgbm>=4.5.0",
+    "matplotlib>=3.9.0",
+    "pyyaml>=6.0.2",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.7.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
