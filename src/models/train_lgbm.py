@@ -19,7 +19,7 @@ from models.evaluate import (
 from models.sanity_checks import check_clock_monotonicity, check_color_symmetry
 
 
-def _build_lgbm(seed: int = 42) -> lgb.LGBMClassifier:
+def _build_lgbm(seed: int = 42, n_jobs: int = 4) -> lgb.LGBMClassifier:
     return lgb.LGBMClassifier(
         objective="multiclass",
         num_class=3,
@@ -31,7 +31,7 @@ def _build_lgbm(seed: int = 42) -> lgb.LGBMClassifier:
         subsample_freq=1,
         colsample_bytree=0.8,
         random_state=seed,
-        n_jobs=-1,
+        n_jobs=n_jobs,
         verbose=-1,
     )
 
