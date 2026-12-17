@@ -9,7 +9,7 @@ venv/
 *.pgn
 *.pgn.zst
 *.parquet
-models/
+/models/
 *.pkl
 *.joblib
 *.txt
