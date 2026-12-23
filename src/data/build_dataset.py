@@ -24,11 +24,17 @@ def build_split(
     eval_clip_cp: int,
     mate_eval_cp: int,
     seed: int,
+    reservoir_scan_games: int = 0,
 ) -> Path:
-    """Stream PGN files and write sampled position rows to a Parquet file."""
+    """Stream PGN files and write sampled position rows to a Parquet file.
+
+    When scanning a local file with `reservoir_scan_games > target_games`, uses
+    uniform reservoir sampling across the scanned games instead of taking only
+    the chronological prefix of the month.
+    """
     rng = random.Random(seed)
-    rows: list[dict] = []
-    games_kept = 0
+    selected_game_rows: list[list[dict]] = []
+    seen_qualifying = 0
 
     for pgn_path, month in zip(pgn_paths, month_labels, strict=True):
         gen = stream_filtered_games(pgn_path, require_eval=True, max_games=None)
@@ -45,15 +51,25 @@ def build_split(
                 )
                 if not game_rows:
                     continue
-                rows.extend(game_rows)
-                games_kept += 1
-                if games_kept % 5_000 == 0:
-                    print(f"[{output_path.stem}] kept {games_kept:,} games ({len(rows):,} rows)")
-                if target_games > 0 and games_kept >= target_games:
+                seen_qualifying += 1
+                if target_games <= 0 or len(selected_game_rows) < target_games:
+                    selected_game_rows.append(game_rows)
+                elif reservoir_scan_games > target_games:
+                    j = rng.randint(0, seen_qualifying - 1)
+                    if j < target_games:
+                        selected_game_rows[j] = game_rows
+                if seen_qualifying % 5_000 == 0:
+                    print(
+                        f"[{output_path.stem}] seen {seen_qualifying:,} qualifying games "
+                        f"(keeping {len(selected_game_rows):,})"
+                    )
+                if target_games > 0 and seen_qualifying >= max(target_games, reservoir_scan_games):
                     break
         finally:
             gen.close()
 
+    rows = [row for game_rows in selected_game_rows for row in game_rows]
+    games_kept = len(selected_game_rows)
     df = pd.DataFrame(rows)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(output_path, index=False)

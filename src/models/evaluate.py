@@ -1,16 +1,23 @@
-"""Evaluation metrics, slice analysis, game-level bootstrap CIs, and calibration plots."""
+"""Evaluation metrics, slice analysis, ECE calibration, bootstrap CIs, and plots."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import matplotlib
 import numpy as np
 import pandas as pd
+import yaml
 from sklearn.metrics import log_loss
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+
+
+def load_config(config_path: Path = Path("configs/config.yaml")) -> dict[str, Any]:
+    """Load YAML project config."""
+    return yaml.safe_load(config_path.read_text(encoding="utf-8"))
 
 
 def expected_score(probs: np.ndarray) -> np.ndarray:
@@ -18,8 +25,30 @@ def expected_score(probs: np.ndarray) -> np.ndarray:
     return probs[:, 2] + 0.5 * probs[:, 1]
 
 
+def expected_calibration_error(
+    y_true: np.ndarray,
+    probs: np.ndarray,
+    *,
+    n_bins: int = 10,
+) -> float:
+    """Compute ECE of predicted expected score vs observed score across equal-width bins."""
+    pred = expected_score(probs)
+    actual = y_true.astype(np.float64) / 2.0
+    bins = np.linspace(0.0, 1.0, n_bins + 1)
+    bin_ids = np.clip(np.digitize(pred, bins) - 1, 0, n_bins - 1)
+    ece = 0.0
+    n = len(y_true)
+    if n == 0:
+        return 0.0
+    for b in range(n_bins):
+        mask = bin_ids == b
+        if mask.sum() > 0:
+            ece += (mask.sum() / n) * abs(float(pred[mask].mean() - actual[mask].mean()))
+    return float(ece)
+
+
 def compute_metrics(y_true: np.ndarray, probs: np.ndarray) -> dict[str, float]:
-    """Compute 3-class log loss and Brier score on expected score."""
+    """Compute 3-class log loss, Brier score on expected score, and ECE."""
     probs_clipped = np.clip(probs, 1e-15, 1.0 - 1e-15)
     probs_clipped = probs_clipped / probs_clipped.sum(axis=1, keepdims=True)
     ll = float(log_loss(y_true, probs_clipped, labels=[0, 1, 2]))
@@ -27,29 +56,46 @@ def compute_metrics(y_true: np.ndarray, probs: np.ndarray) -> dict[str, float]:
     actual_score = y_true.astype(np.float64) / 2.0
     pred_score = expected_score(probs_clipped)
     brier = float(np.mean((pred_score - actual_score) ** 2))
-    return {"log_loss": ll, "brier_score": brier, "n_rows": len(y_true)}
+    ece = expected_calibration_error(y_true, probs_clipped)
+    return {"log_loss": ll, "brier_score": brier, "ece": ece, "n_rows": len(y_true)}
 
 
-def slice_metrics(df: pd.DataFrame, probs: np.ndarray) -> pd.DataFrame:
-    """Compute metrics overall and across time, Elo, and increment slices."""
+def slice_metrics(
+    df: pd.DataFrame,
+    probs: np.ndarray,
+    *,
+    time_slices_sec: list[float] | None = None,
+    elo_bands: list[float] | None = None,
+) -> pd.DataFrame:
+    """Compute metrics overall and across configured time, Elo, and increment slices."""
+    t_bounds = sorted(time_slices_sec) if time_slices_sec else [10.0, 30.0, 60.0]
+    e_bounds = sorted(elo_bands) if elo_bands else [1200.0, 1600.0, 2000.0]
+
     y_true = df["result"].to_numpy()
     min_clk = np.minimum(df["white_clk"].to_numpy(), df["black_clk"].to_numpy())
     avg_elo = df["avg_elo"].to_numpy()
     inc = df["increment"].to_numpy()
 
-    slices: list[tuple[str, np.ndarray]] = [
-        ("all", np.ones(len(df), dtype=bool)),
-        ("clk_<10s", min_clk < 10.0),
-        ("clk_10_30s", (min_clk >= 10.0) & (min_clk < 30.0)),
-        ("clk_30_60s", (min_clk >= 30.0) & (min_clk < 60.0)),
-        ("clk_>60s", min_clk >= 60.0),
-        ("elo_<1200", avg_elo < 1200.0),
-        ("elo_1200_1600", (avg_elo >= 1200.0) & (avg_elo < 1600.0)),
-        ("elo_1600_2000", (avg_elo >= 1600.0) & (avg_elo < 2000.0)),
-        ("elo_>2000", avg_elo >= 2000.0),
-        ("no_increment", inc == 0.0),
-        ("with_increment", inc > 0.0),
-    ]
+    slices: list[tuple[str, np.ndarray]] = [("all", np.ones(len(df), dtype=bool))]
+
+    prev_t = None
+    for bound in t_bounds:
+        label = f"clk_<{int(bound)}s" if prev_t is None else f"clk_{int(prev_t)}_{int(bound)}s"
+        mask = (min_clk < bound) if prev_t is None else ((min_clk >= prev_t) & (min_clk < bound))
+        slices.append((label, mask))
+        prev_t = bound
+    slices.append((f"clk_>{int(prev_t)}s", min_clk >= prev_t))
+
+    prev_e = None
+    for bound in e_bounds:
+        label = f"elo_<{int(bound)}" if prev_e is None else f"elo_{int(prev_e)}_{int(bound)}"
+        mask = (avg_elo < bound) if prev_e is None else ((avg_elo >= prev_e) & (avg_elo < bound))
+        slices.append((label, mask))
+        prev_e = bound
+    slices.append((f"elo_>{int(prev_e)}", avg_elo >= prev_e))
+
+    slices.append(("no_increment", inc == 0.0))
+    slices.append(("with_increment", inc > 0.0))
 
     rows = []
     for name, mask in slices:
@@ -58,7 +104,7 @@ def slice_metrics(df: pd.DataFrame, probs: np.ndarray) -> pd.DataFrame:
         m = compute_metrics(y_true[mask], probs[mask])
         m["slice"] = name
         rows.append(m)
-    return pd.DataFrame(rows)[["slice", "n_rows", "log_loss", "brier_score"]]
+    return pd.DataFrame(rows)[["slice", "n_rows", "log_loss", "brier_score", "ece"]]
 
 
 def game_bootstrap_delta(
@@ -66,7 +112,7 @@ def game_bootstrap_delta(
     probs_model: np.ndarray,
     probs_baseline: np.ndarray,
     *,
-    n_boot: int = 500,
+    n_boot: int = 1000,
     seed: int = 42,
 ) -> dict[str, float]:
     """Bootstrap by game_id to estimate 95% CI on log_loss(model) - log_loss(baseline)."""
@@ -99,6 +145,7 @@ def game_bootstrap_delta(
         "ci_low_95": float(np.percentile(deltas, 2.5)),
         "ci_high_95": float(np.percentile(deltas, 97.5)),
         "n_games": int(n_games),
+        "n_boot": int(n_boot),
     }
 
 

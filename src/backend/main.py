@@ -1,4 +1,4 @@
-"""FastAPI service for replaying Lichess blitz games with standard vs clock-aware eval bars."""
+"""FastAPI service comparing clock-aware vs no-clock monotone models on Lichess blitz games."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from typing import Any
 import chess
 import chess.pgn
 import joblib
-import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,17 +21,18 @@ from backend.engine import StockfishEvaluator, find_stockfish
 from backend.lichess_client import fetch_lichess_pgn, parse_game_id
 from data.features import (
     FEATURE_COLUMNS_ALL,
+    FEATURE_COLUMNS_NOCLOCK,
     _encode_eval,
     _material_counts,
     parse_time_control,
 )
-from models.baselines import B0_COLUMNS
-from models.evaluate import expected_score
+from models.evaluate import expected_score, load_config
 
 MODELS_DIR = Path("models")
 FRONTEND_DIR = Path("src/frontend")
+CONFIG_PATH = Path("configs/config.yaml")
 
-app = FastAPI(title="Clock-Aware Eval Bar", version="0.1.0")
+app = FastAPI(title="Clock-Aware Eval Bar", version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -40,26 +40,69 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# In-memory cache keyed by (clock_path, clock_mtime, noclock_path, noclock_mtime)
+_MODEL_CACHE: dict[str, Any] = {"key": None, "clock": None, "noclock": None}
+
 
 class PgnRequest(BaseModel):
     pgn: str
 
 
+def clear_model_cache() -> None:
+    """Clear cached models (useful in tests or after retraining)."""
+    _MODEL_CACHE["key"] = None
+    _MODEL_CACHE["clock"] = None
+    _MODEL_CACHE["noclock"] = None
+
+
+def _default_sf_nodes() -> int:
+    if CONFIG_PATH.exists():
+        cfg = load_config(CONFIG_PATH)
+        return int(cfg.get("engine", {}).get("stockfish_nodes", 50_000))
+    return 50_000
+
+
 def _load_models() -> tuple[Any, Any]:
-    b0_path = MODELS_DIR / "b0.joblib"
-    m2_path = MODELS_DIR / "m2_monotone.joblib"
-    if not m2_path.exists():
-        m2_path = MODELS_DIR / "m2.joblib"
-    if not b0_path.exists() or not m2_path.exists():
+    """Load and cache the matched pair (clock-aware, no-clock) monotone models."""
+    clock_path = MODELS_DIR / "m2_monotone.joblib"
+    noclock_path = MODELS_DIR / "m2_monotone_noclock.joblib"
+    if not clock_path.exists() or not noclock_path.exists():
         raise HTTPException(
             status_code=503,
-            detail="Trained models not found in models/. Run baselines.py and train_ordinal.py first.",
+            detail=(
+                "Trained model pair not found in models/ "
+                "(expected m2_monotone.joblib and m2_monotone_noclock.joblib). "
+                "Run `python -m models.train_ordinal` first."
+            ),
         )
-    return joblib.load(b0_path), joblib.load(m2_path)
+    key = (
+        str(clock_path.resolve()),
+        clock_path.stat().st_mtime_ns,
+        str(noclock_path.resolve()),
+        noclock_path.stat().st_mtime_ns,
+    )
+    if _MODEL_CACHE["key"] != key:
+        _MODEL_CACHE["clock"] = joblib.load(clock_path)
+        _MODEL_CACHE["noclock"] = joblib.load(noclock_path)
+        _MODEL_CACHE["key"] = key
+    return _MODEL_CACHE["clock"], _MODEL_CACHE["noclock"]
 
 
-def analyze_pgn_text(pgn_text: str, *, sf_nodes: int = 50_000) -> dict[str, Any]:
-    """Parse PGN, extract per-ply features, run Stockfish fallback if needed, and score B0 & M2."""
+def _parse_single_elo(raw: str | None, fallback: int = 1500) -> tuple[int, bool]:
+    """Parse one player's Elo independently; return (elo, is_missing)."""
+    if raw is None:
+        return fallback, True
+    try:
+        val = int(raw)
+        if val <= 0:
+            return fallback, True
+        return val, False
+    except ValueError:
+        return fallback, True
+
+
+def analyze_pgn_text(pgn_text: str, *, sf_nodes: int | None = None) -> dict[str, Any]:
+    """Parse PGN, handle terminal/missing evals honestly, and score matched clock vs no-clock."""
     game = chess.pgn.read_game(io.StringIO(pgn_text))
     if game is None:
         raise HTTPException(status_code=400, detail="Invalid or empty PGN.")
@@ -70,21 +113,23 @@ def analyze_pgn_text(pgn_text: str, *, sf_nodes: int = 50_000) -> dict[str, Any]
         raise HTTPException(status_code=400, detail="Missing or unsupported TimeControl header.")
     base_time, increment = tc
 
-    try:
-        white_elo = int(headers.get("WhiteElo", 1500))
-        black_elo = int(headers.get("BlackElo", 1500))
-    except ValueError:
-        white_elo, black_elo = 1500, 1500
+    white_elo, white_elo_missing = _parse_single_elo(headers.get("WhiteElo"))
+    black_elo, black_elo_missing = _parse_single_elo(headers.get("BlackElo"))
 
-    b0_model, m2_model = _load_models()
+    clock_model, noclock_model = _load_models()
+    nodes = _default_sf_nodes() if sf_nodes is None else sf_nodes
 
     white_clk = base_time
     black_clk = base_time
-    plies_meta: list[dict[str, Any]] = []
+    moves: list[dict[str, Any]] = []
+    scored_indices: list[int] = []
     feature_rows: list[dict[str, Any]] = []
-    used_stockfish = False
 
-    with StockfishEvaluator(nodes=sf_nodes) as sf:
+    used_lichess_eval = False
+    used_stockfish = False
+    missing_eval_count = 0
+
+    with StockfishEvaluator(nodes=nodes) as sf:
         node: chess.pgn.GameNode = game
         ply = 0
         while node.variations:
@@ -102,17 +147,97 @@ def analyze_pgn_text(pgn_text: str, *, sf_nodes: int = 50_000) -> dict[str, Any]
                 else:
                     black_clk = clk_val
 
+            base_meta: dict[str, Any] = {
+                "ply": ply,
+                "move_number": (ply + 1) // 2,
+                "san": san,
+                "fen": board.fen(),
+                "white_clk": white_clk,
+                "black_clk": black_clk,
+            }
+
+            # 1. Score terminal positions directly (never treat checkmate as missing eval / 50%)
+            if board.is_checkmate():
+                white_won = board.turn == chess.BLACK
+                exact_probs = (
+                    {"black": 0.0, "draw": 0.0, "white": 1.0}
+                    if white_won
+                    else {"black": 1.0, "draw": 0.0, "white": 0.0}
+                )
+                exact_score = 1.0 if white_won else 0.0
+                moves.append(
+                    {
+                        **base_meta,
+                        "has_eval": True,
+                        "eval_source": "terminal",
+                        "terminal": "checkmate",
+                        "eval_cp": 1500.0 if white_won else -1500.0,
+                        "is_mate": True,
+                        "mate_text": "#",
+                        "noclock_score": exact_score,
+                        "m2_score": exact_score,
+                        "m2_probs": exact_probs,
+                    }
+                )
+                node = next_node
+                continue
+
+            if board.is_stalemate() or board.is_insufficient_material():
+                moves.append(
+                    {
+                        **base_meta,
+                        "has_eval": True,
+                        "eval_source": "terminal",
+                        "terminal": "draw",
+                        "eval_cp": 0.0,
+                        "is_mate": False,
+                        "mate_text": None,
+                        "noclock_score": 0.5,
+                        "m2_score": 0.5,
+                        "m2_probs": {"black": 0.0, "draw": 1.0, "white": 0.0},
+                    }
+                )
+                node = next_node
+                continue
+
+            # 2. Prefer Lichess stored %eval; fall back to local Stockfish if available
             pov_eval = next_node.eval()
-            if pov_eval is None and sf.available:
-                pov_eval = sf.evaluate(board)
-                used_stockfish = True
-
             if pov_eval is not None:
-                eval_cp, is_mate, mate_distance_inv = _encode_eval(pov_eval)
+                eval_source = "lichess"
+                used_lichess_eval = True
+            elif sf.available:
+                pov_eval = sf.evaluate(board)
+                eval_source = "stockfish" if pov_eval is not None else "missing"
+                if pov_eval is not None:
+                    used_stockfish = True
             else:
-                eval_cp, is_mate, mate_distance_inv = 0.0, 0, 0.0
+                eval_source = "missing"
 
+            # 3. Never fabricate 0.0 for missing evals
+            if pov_eval is None:
+                missing_eval_count += 1
+                moves.append(
+                    {
+                        **base_meta,
+                        "has_eval": False,
+                        "eval_source": "missing",
+                        "terminal": None,
+                        "eval_cp": None,
+                        "is_mate": False,
+                        "mate_text": None,
+                        "noclock_score": None,
+                        "m2_score": None,
+                        "m2_probs": None,
+                    }
+                )
+                node = next_node
+                continue
+
+            eval_cp, is_mate, mate_distance_inv = _encode_eval(pov_eval)
+            mate_n = pov_eval.white().mate() if is_mate else None
+            mate_text = f"M{mate_n}" if mate_n is not None else None
             w_mat, b_mat = _material_counts(board)
+
             feature_rows.append(
                 {
                     "eval_cp": eval_cp,
@@ -138,43 +263,50 @@ def analyze_pgn_text(pgn_text: str, *, sf_nodes: int = 50_000) -> dict[str, Any]
                     "increment": increment,
                 }
             )
-            plies_meta.append(
+            scored_indices.append(len(moves))
+            moves.append(
                 {
-                    "ply": ply,
-                    "move_number": (ply + 1) // 2,
-                    "san": san,
-                    "fen": board.fen(),
+                    **base_meta,
+                    "has_eval": True,
+                    "eval_source": eval_source,
+                    "terminal": None,
                     "eval_cp": eval_cp,
                     "is_mate": bool(is_mate),
-                    "white_clk": white_clk,
-                    "black_clk": black_clk,
+                    "mate_text": mate_text,
+                    "noclock_score": None,
+                    "m2_score": None,
+                    "m2_probs": None,
                 }
             )
             node = next_node
 
-    if not feature_rows:
+    if not moves:
         raise HTTPException(status_code=400, detail="Game contains no moves.")
 
-    df = pd.DataFrame(feature_rows)
-    b0_probs = b0_model.predict_proba(df[B0_COLUMNS].to_numpy(dtype=np.float64))
-    m2_probs = m2_model.predict_proba(df[FEATURE_COLUMNS_ALL])
-    b0_scores = expected_score(b0_probs)
-    m2_scores = expected_score(m2_probs)
+    if feature_rows:
+        df = pd.DataFrame(feature_rows)
+        noclock_probs = noclock_model.predict_proba(df[FEATURE_COLUMNS_NOCLOCK])
+        clock_probs = clock_model.predict_proba(df[FEATURE_COLUMNS_ALL])
+        noclock_scores = expected_score(noclock_probs)
+        clock_scores = expected_score(clock_probs)
 
-    moves = []
-    for i, meta in enumerate(plies_meta):
-        moves.append(
-            {
-                **meta,
-                "b0_score": round(float(b0_scores[i]), 4),
-                "m2_score": round(float(m2_scores[i]), 4),
-                "m2_probs": {
-                    "black": round(float(m2_probs[i, 0]), 4),
-                    "draw": round(float(m2_probs[i, 1]), 4),
-                    "white": round(float(m2_probs[i, 2]), 4),
-                },
+        for row_i, move_idx in enumerate(scored_indices):
+            moves[move_idx]["noclock_score"] = round(float(noclock_scores[row_i]), 4)
+            moves[move_idx]["m2_score"] = round(float(clock_scores[row_i]), 4)
+            moves[move_idx]["m2_probs"] = {
+                "black": round(float(clock_probs[row_i, 0]), 4),
+                "draw": round(float(clock_probs[row_i, 1]), 4),
+                "white": round(float(clock_probs[row_i, 2]), 4),
             }
-        )
+
+    if used_lichess_eval and used_stockfish:
+        overall_source = "mixed"
+    elif used_lichess_eval:
+        overall_source = "lichess"
+    elif used_stockfish:
+        overall_source = "stockfish"
+    else:
+        overall_source = "none"
 
     event = headers.get("Event", "")
     return {
@@ -183,13 +315,20 @@ def analyze_pgn_text(pgn_text: str, *, sf_nodes: int = 50_000) -> dict[str, Any]
             "black": headers.get("Black", "Black"),
             "white_elo": white_elo,
             "black_elo": black_elo,
+            "white_elo_missing": white_elo_missing,
+            "black_elo_missing": black_elo_missing,
             "result": headers.get("Result", "*"),
             "termination": headers.get("Termination", ""),
             "time_control": headers.get("TimeControl", ""),
             "event": event,
             "is_blitz": "Blitz" in event,
+            "eval_source": overall_source,
             "used_stockfish_fallback": used_stockfish,
             "stockfish_available": find_stockfish() is not None,
+            "missing_eval_count": missing_eval_count,
+            "total_moves": len(moves),
+            "clock_model": "M2_monotone",
+            "noclock_model": "M2_monotone_noclock",
         },
         "moves": moves,
     }
@@ -197,12 +336,15 @@ def analyze_pgn_text(pgn_text: str, *, sf_nodes: int = 50_000) -> dict[str, Any]
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    has_m2 = (MODELS_DIR / "m2_monotone.joblib").exists() or (MODELS_DIR / "m2.joblib").exists()
+    has_clock = (MODELS_DIR / "m2_monotone.joblib").exists()
+    has_noclock = (MODELS_DIR / "m2_monotone_noclock.joblib").exists()
     return {
         "status": "ok",
-        "models_ready": (MODELS_DIR / "b0.joblib").exists() and has_m2,
-        "model_variant": "m2_monotone" if (MODELS_DIR / "m2_monotone.joblib").exists() else "m2",
+        "models_ready": has_clock and has_noclock,
+        "clock_model": "m2_monotone" if has_clock else None,
+        "noclock_model": "m2_monotone_noclock" if has_noclock else None,
         "stockfish_available": find_stockfish() is not None,
+        "stockfish_nodes": _default_sf_nodes(),
     }
 
 
@@ -214,7 +356,9 @@ def get_game(game_id_or_url: str) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Failed to fetch game from Lichess: {exc}") from exc
+        raise HTTPException(
+            status_code=502, detail=f"Failed to fetch game from Lichess: {exc}"
+        ) from exc
     return analyze_pgn_text(pgn_text)
 
 

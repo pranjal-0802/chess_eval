@@ -1,8 +1,9 @@
-"""Sanity checks: clock monotonicity and color-swap symmetry."""
+"""Sanity checks: bidirectional clock monotonicity and color-swap symmetry."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -15,30 +16,48 @@ def check_clock_monotonicity(
     df: pd.DataFrame,
     *,
     delta_sec: float = 20.0,
-    max_rows: int = 5000,
+    max_rows: int | None = None,
     tol: float = 1e-4,
-) -> dict[str, float]:
-    """Check that adding time to White's clock does not lower White's expected score."""
-    sample = df.head(max_rows).copy()
-    base_probs = predict_fn(sample)
-    base_score = expected_score(base_probs)
+    min_pass_rate: float = 0.99,
+) -> dict[str, Any]:
+    """Check that adding time to White doesn't lower score AND adding to Black doesn't raise it."""
+    sample = df.copy() if max_rows is None else df.head(max_rows).copy()
+    base_score = expected_score(predict_fn(sample))
 
-    perturbed = sample.copy()
-    perturbed["white_clk"] = perturbed["white_clk"] + delta_sec
-    perturbed["white_time_share"] = perturbed["white_clk"] / np.maximum(1.0, perturbed["base_time"])
-    perturbed["log_time_ratio"] = np.log(
-        (perturbed["white_clk"] + 1.0) / (perturbed["black_clk"] + 1.0)
+    # Perturb White clock (+delta_sec): expected score must not decrease
+    white_plus = sample.copy()
+    white_plus["white_clk"] = white_plus["white_clk"] + delta_sec
+    white_plus["white_time_share"] = white_plus["white_clk"] / np.maximum(
+        1.0, white_plus["base_time"]
     )
+    white_plus["log_time_ratio"] = np.log(
+        (white_plus["white_clk"] + 1.0) / (white_plus["black_clk"] + 1.0)
+    )
+    w_diff = expected_score(predict_fn(white_plus)) - base_score
 
-    new_probs = predict_fn(perturbed)
-    new_score = expected_score(new_probs)
-    diff = new_score - base_score
+    # Perturb Black clock (+delta_sec): expected score for White must not increase
+    black_plus = sample.copy()
+    black_plus["black_clk"] = black_plus["black_clk"] + delta_sec
+    black_plus["black_time_share"] = black_plus["black_clk"] / np.maximum(
+        1.0, black_plus["base_time"]
+    )
+    black_plus["log_time_ratio"] = np.log(
+        (black_plus["white_clk"] + 1.0) / (black_plus["black_clk"] + 1.0)
+    )
+    b_diff = base_score - expected_score(predict_fn(black_plus))
 
+    w_pass = float((w_diff >= -tol).mean())
+    b_pass = float((b_diff >= -tol).mean())
     return {
+        "n_rows": len(sample),
         "delta_sec": float(delta_sec),
-        "mean_score_gain": float(diff.mean()),
-        "monotonicity_pass_rate": float((diff >= -tol).mean()),
-        "max_violation": float(max(0.0, -diff.min())),
+        "white_mean_score_gain": float(w_diff.mean()),
+        "white_pass_rate": w_pass,
+        "white_max_violation": float(max(0.0, -w_diff.min())),
+        "black_mean_score_drop": float(b_diff.mean()),
+        "black_pass_rate": b_pass,
+        "black_max_violation": float(max(0.0, -b_diff.min())),
+        "passed": bool(w_pass >= min_pass_rate and b_pass >= min_pass_rate),
     }
 
 
@@ -46,12 +65,12 @@ def check_color_symmetry(
     predict_fn: Callable[[pd.DataFrame], np.ndarray],
     df: pd.DataFrame,
     *,
-    max_rows: int = 5000,
-) -> dict[str, float]:
+    max_rows: int | None = None,
+    max_mean_asymmetry: float = 0.08,
+) -> dict[str, Any]:
     """Swap White/Black features and check how closely predictions mirror."""
-    sample = df.head(max_rows).copy()
-    orig_probs = predict_fn(sample)
-    orig_score = expected_score(orig_probs)
+    sample = df.copy() if max_rows is None else df.head(max_rows).copy()
+    orig_score = expected_score(predict_fn(sample))
 
     swapped = sample.copy()
     swapped["eval_cp"] = -swapped["eval_cp"]
@@ -77,12 +96,12 @@ def check_color_symmetry(
     )
     swapped["log_time_ratio"] = -swapped["log_time_ratio"]
 
-    swap_probs = predict_fn(swapped)
-    swap_score = expected_score(swap_probs)
-
-    # Expected: orig P(W) ~ swap P(B), orig score ~ 1 - swap score
+    swap_score = expected_score(predict_fn(swapped))
     score_asymmetry = np.abs(orig_score - (1.0 - swap_score))
+    mean_asym = float(score_asymmetry.mean())
     return {
-        "mean_abs_score_asymmetry": float(score_asymmetry.mean()),
+        "n_rows": len(sample),
+        "mean_abs_score_asymmetry": mean_asym,
         "p95_abs_score_asymmetry": float(np.percentile(score_asymmetry, 95)),
+        "passed": bool(mean_asym <= max_mean_asymmetry),
     }

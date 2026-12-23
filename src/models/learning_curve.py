@@ -11,7 +11,7 @@ import pandas as pd
 
 from data.features import FEATURE_COLUMNS_ALL
 from models.evaluate import compute_metrics
-from models.train_ordinal import MonotoneScoreDrawLGBM
+from models.monotone_model import MonotoneScoreDrawLGBM
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -44,7 +44,7 @@ def main() -> None:
     for n_games in counts:
         subset_ids = set(game_ids[:n_games])
         sub = train_df[train_df["game_id"].isin(subset_ids)]
-        model = MonotoneScoreDrawLGBM(seed=42, n_jobs=args.n_jobs)
+        model = MonotoneScoreDrawLGBM(FEATURE_COLUMNS_ALL, seed=42, n_jobs=args.n_jobs)
         model.fit(sub[FEATURE_COLUMNS_ALL], sub["result"].to_numpy(), X_val, y_val)
         p_test = model.predict_proba(X_test)
         m = compute_metrics(y_test, p_test)

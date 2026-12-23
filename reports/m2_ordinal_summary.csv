@@ -1,0 +1,2 @@
+model,val_log_loss,val_brier,test_log_loss,test_brier,best_iter_ge1,best_iter_ge2
+M2_ordinal,0.707714393542479,0.18686466889586306,0.728870568138708,0.18987443878381804,136,154

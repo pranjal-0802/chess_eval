@@ -1,0 +1,2 @@
+model,val_log_loss,val_brier,test_log_loss,test_brier,best_iter_score,best_iter_draw
+M2_monotone,0.6710224516437672,0.187007990237064,0.6901393420056269,0.1900673061559571,131,41

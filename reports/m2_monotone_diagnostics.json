@@ -1,0 +1,40 @@
+{
+  "bootstrap_all": {
+    "delta_mean": -0.023981197000831598,
+    "ci_low_95": -0.02938196806311866,
+    "ci_high_95": -0.018734263652626846,
+    "n_games": 3000,
+    "n_boot": 1000
+  },
+  "bootstrap_under_30s": {
+    "delta_mean": -0.1291932327887846,
+    "ci_low_95": -0.16054621611125575,
+    "ci_high_95": -0.09864385763565957,
+    "n_games": 941,
+    "n_boot": 1000
+  },
+  "bootstrap_under_10s": {
+    "delta_mean": -0.2146824389187905,
+    "ci_low_95": -0.2803837463858007,
+    "ci_high_95": -0.15742383577376184,
+    "n_games": 465,
+    "n_boot": 1000
+  },
+  "monotonicity": {
+    "n_rows": 18000,
+    "delta_sec": 20.0,
+    "white_mean_score_gain": 0.029953211497729924,
+    "white_pass_rate": 1.0,
+    "white_max_violation": 2.220446049250313e-16,
+    "black_mean_score_drop": 0.023444704226886777,
+    "black_pass_rate": 1.0,
+    "black_max_violation": 1.1102230246251565e-16,
+    "passed": true
+  },
+  "symmetry": {
+    "n_rows": 18000,
+    "mean_abs_score_asymmetry": 0.04563428169684001,
+    "p95_abs_score_asymmetry": 0.12634724792763938,
+    "passed": true
+  }
+}
