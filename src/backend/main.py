@@ -47,11 +47,13 @@ class PgnRequest(BaseModel):
 
 def _load_models() -> tuple[Any, Any]:
     b0_path = MODELS_DIR / "b0.joblib"
-    m2_path = MODELS_DIR / "m2.joblib"
+    m2_path = MODELS_DIR / "m2_monotone.joblib"
+    if not m2_path.exists():
+        m2_path = MODELS_DIR / "m2.joblib"
     if not b0_path.exists() or not m2_path.exists():
         raise HTTPException(
             status_code=503,
-            detail="Trained models not found in models/. Run baselines.py and train_lgbm.py first.",
+            detail="Trained models not found in models/. Run baselines.py and train_ordinal.py first.",
         )
     return joblib.load(b0_path), joblib.load(m2_path)
 
@@ -195,9 +197,11 @@ def analyze_pgn_text(pgn_text: str, *, sf_nodes: int = 50_000) -> dict[str, Any]
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
+    has_m2 = (MODELS_DIR / "m2_monotone.joblib").exists() or (MODELS_DIR / "m2.joblib").exists()
     return {
         "status": "ok",
-        "models_ready": (MODELS_DIR / "b0.joblib").exists() and (MODELS_DIR / "m2.joblib").exists(),
+        "models_ready": (MODELS_DIR / "b0.joblib").exists() and has_m2,
+        "model_variant": "m2_monotone" if (MODELS_DIR / "m2_monotone.joblib").exists() else "m2",
         "stockfish_available": find_stockfish() is not None,
     }
 
